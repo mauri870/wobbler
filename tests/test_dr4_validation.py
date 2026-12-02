@@ -1,0 +1,27 @@
+"""The DR4 validation's arithmetic: on-board mission time to a Julian date, the intervals of the gaps, and the matching of observed to forecast transits, on made values."""
+import sys
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "validation" / "dr4"))
+import check_scans  # noqa: E402
+import fetch_regions  # noqa: E402
+
+
+def test_the_reference_revolution_of_mission_time_is_j2015():
+    assert abs(float(check_scans.obmt_to_jd(1717.6256 * 21600e9)) - 2457023.75) < 1e-6
+    assert abs(float(check_scans.obmt_to_jd((1717.6256 + 4) * 21600e9)) - (2457023.75 + 4 * 365.25 / 1461)) < 1e-6
+
+
+def test_a_forecast_transit_inside_a_gap_is_not_counted_as_missed():
+    forecast = {"1": [(10.0, 0.0, 0.1), (11.0, 0.0, 0.1), (12.0, 0.0, 0.1)]}
+    seen = {"1": [(10.0, 0.0, 0.1, 9), (12.5, 0.0, 0.1, 9)]}
+    result = check_scans.compare(seen, forecast, gaps=[(10.9, 11.1)])
+    assert (result["observed_matched"], result["predicted_in_gaps"], result["observed_share_of_predicted_outside_gaps"]) == (1, 1, 0.5)
+
+
+def test_a_region_code_is_a_healpix_cell_one_level_a_digit():
+    assert fetch_regions.cell_of("0") == (0, 0)
+    assert fetch_regions.cell_of("B3") == (1, 47)
+    assert fetch_regions.cell_of("32132") == (4, 3 * 256 + int("2132", 4))
