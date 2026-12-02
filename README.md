@@ -65,6 +65,8 @@ ruwe_dr2 = calibrated_uwe_dr2(13.8, fit.windows["DR2"]["uwe"]) / u0_dr2(13.8, 1.
 print(np.median(ruwe_dr2[fit.windows["DR2"]["ok"]].numpy()))
 ```
 
+Gaia DR4 redefines the RUWE. `wobbler.ruwe.ruwe_dr4(uwe, degrees_of_freedom, G, nu_eff)` turns a unit weight error on DR4's scale into DR4's `ruwe`. The same `ruwe` is a different `uwe / u0` at each magnitude: at nu_eff 1.43, a DR4 `ruwe` of 1.4 is 1.72 at G 10, 2.4 at G 11.25 and 1.46 at G 16.
+
 More in `examples/`.
 
 ## Licence

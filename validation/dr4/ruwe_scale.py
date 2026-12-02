@@ -7,12 +7,15 @@ https://gea.esac.esa.int/archive/documentation/GDR4/Data_processing/chap_cu3ast/
 
 The documentation draws z0(G) (its figure 4.4) and defines u0 as a percentile, and tabulates neither; both are fitted here from the published columns.
 
-usage: python validation/dr4/ruwe_scale.py REGIONDIR [--json PATH] [--table PATH.npz] [--check G NU_EFF CHI2 N_GOOD RUWE]
+usage: python validation/dr4/ruwe_scale.py REGIONDIR [--json PATH] [--package DIR] [--check G NU_EFF CHI2 N_GOOD RUWE]
 REGIONDIR holds the files of fetch_regions.py. The sources of each file, sorted by source id, are split by one draw of numpy.random.default_rng(1852) into a fitting half and a held half.
 In each bin of G, z0 is the value at which the u0 implied by the fitting half's ruwe scatters least (median absolute ln) about its median in cells of nu_eff_used_in_astrometry; u0 is that median. A cell with fewer than MINIMUM_CELL sources takes the median of the wider cell; a bin of G with fewer than MINIMUM_BIN fitting sources has no value.
 Reported on the held half by G: the share covered and the percentiles of ln(ruwe / predicted); z0 and u0 per bin; and with --check the prediction for one source.
+--package writes the tables that wobbler.ruwe reads for DR4 (ruwe_dr4_z0.csv.gz, ruwe_dr4_u0.csv.gz and ruwe_dr4.json with their provenance and the accuracy on the held half) into DIR.
 Needs pyarrow beside numpy."""
 import argparse
+import gzip
+import hashlib
 import json
 from pathlib import Path
 
@@ -132,11 +135,34 @@ def predict(data, z0, tables, bins):
     return out
 
 
+def package(directory, z0, tables, held_rows, regions):
+    """Write the tables of wobbler.ruwe and their provenance."""
+    directory = Path(directory)
+    scale = ["g_low,g_high,z0"] + [f"{G_EDGES[i]:.2f},{G_EDGES[i + 1]:.2f},{z0[i]:.5f}" for i in range(len(z0)) if tables[i] is not None]
+    cells = ["width,g_low,cell,u0"]
+    for i, table in enumerate(tables):
+        if table is None:
+            continue
+        for width, (cell, median, count) in zip(WIDTHS, table):
+            cells += [f"{width},{G_EDGES[i]:.2f},{c},{m:.5f}" for c, m, n in zip(cell, median, count) if n >= MINIMUM_CELL]
+    digests = {}
+    for name, lines in (("ruwe_dr4_z0.csv.gz", scale), ("ruwe_dr4_u0.csv.gz", cells)):
+        content = ("\n".join(lines) + "\n").encode()
+        (directory / name).write_bytes(gzip.compress(content, mtime=0))
+        digests[name] = hashlib.sha256(content).hexdigest()
+    record = {"definition": "Gaia DR4 documentation, section 4.1.7.1, equations 4.13 to 4.20: https://gea.esac.esa.int/archive/documentation/GDR4/Data_processing/chap_cu3ast/sec_cu3ast_intro/ssec_cu3ast_errormodel.html",
+              "fitted_by": "validation/dr4/ruwe_scale.py (z0 per bin of G, u0 per cell of G and nu_eff_used_in_astrometry, on a half of the sources drawn with seed 1852)",
+              "data": "all_source_astrometry and gaia_source of the regions " + ", ".join(regions) + " from https://cdn.gea.esac.esa.int/Gaia/gdr4/ (validation/dr4/fetch_regions.py)",
+              "sha256_of_the_uncompressed_files": digests, "lookup": "the bin of G; u0 of the nu_eff cell of width 0.02 per micron, else of 0.1; no value outside the fitted cells",
+              "held_half": held_rows}
+    (directory / "ruwe_dr4.json").write_text(json.dumps(record, indent=1) + "\n")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("regions")
     parser.add_argument("--json")
-    parser.add_argument("--table")
+    parser.add_argument("--package")
     parser.add_argument("--check", nargs=5, type=float, metavar=("G", "NU_EFF", "CHI2", "N_GOOD", "RUWE"))
     arguments = parser.parse_args(argv)
     data = load(arguments.regions)
@@ -168,9 +194,8 @@ def main(argv=None):
         value = float(predict(one, z0, tables, which)[0])
         result["check"] = {"g": g, "uwe": float(one["uwe"][0]), "z0": float(z0[which[0]]), "predicted": value, "catalogue": ruwe}
         print("check:", result["check"])
-    if arguments.table:
-        filled = [i for i, t in enumerate(tables) if t is not None]
-        np.savez_compressed(arguments.table, g_edges=G_EDGES, z0=z0, widths=np.array(WIDTHS), **{f"u0_{i}_{j}_{name}": tables[i][j][k] for i in filled for j in (0, 1) for k, name in enumerate(("cell", "median", "count"))})
+    if arguments.package:
+        package(arguments.package, z0, tables, rows, sorted(path.stem for path in Path(arguments.regions).glob("*.parquet")))
     if arguments.json:
         Path(arguments.json).write_text(json.dumps(result, indent=1) + "\n")
 

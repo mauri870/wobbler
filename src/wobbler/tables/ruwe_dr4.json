@@ -1,0 +1,236 @@
+{
+ "definition": "Gaia DR4 documentation, section 4.1.7.1, equations 4.13 to 4.20: https://gea.esac.esa.int/archive/documentation/GDR4/Data_processing/chap_cu3ast/sec_cu3ast_intro/ssec_cu3ast_errormodel.html",
+ "fitted_by": "validation/dr4/ruwe_scale.py (z0 per bin of G, u0 per cell of G and nu_eff_used_in_astrometry, on a half of the sources drawn with seed 1852)",
+ "data": "all_source_astrometry and gaia_source of the regions 302232, 50133, 5022, 5230, 702023, 713210, 910103, A13133 from https://cdn.gea.esac.esa.int/Gaia/gdr4/ (validation/dr4/fetch_regions.py)",
+ "sha256_of_the_uncompressed_files": {
+  "ruwe_dr4_z0.csv.gz": "82c31c3ff7ad55c5996ada595d7783edc22e9d741916995524779d782d34cf07",
+  "ruwe_dr4_u0.csv.gz": "b43e033be1e69a0ff14219ca46675d8cfefab5868b65a7e564757ebbb918a74e"
+ },
+ "lookup": "the bin of G; u0 of the nu_eff cell of width 0.02 per micron, else of 0.1; no value outside the fitted cells",
+ "held_half": [
+  {
+   "g": [
+    9,
+    11
+   ],
+   "sources": "all",
+   "held": 1641,
+   "covered": 0.9299207800121877,
+   "ln_residual_p16_p50_p84": [
+    -0.011584048269555171,
+    -0.00033106808907938754,
+    0.010895289281798738
+   ],
+   "median_absolute": 0.0055616843264416176,
+   "p99_absolute": 0.13837017291359202
+  },
+  {
+   "g": [
+    9,
+    11
+   ],
+   "sources": "uwe over 1.5",
+   "held": 441,
+   "covered": 0.9047619047619048,
+   "ln_residual_p16_p50_p84": [
+    -0.02294149630636015,
+    0.0022594136370028316,
+    0.042185185073791036
+   ],
+   "median_absolute": 0.01593441141886188,
+   "p99_absolute": 0.2503100117335001
+  },
+  {
+   "g": [
+    11,
+    12
+   ],
+   "sources": "all",
+   "held": 2724,
+   "covered": 0.987885462555066,
+   "ln_residual_p16_p50_p84": [
+    -0.012252096009823148,
+    -0.00046861403115734847,
+    0.008398164201791703
+   ],
+   "median_absolute": 0.006283023425631051,
+   "p99_absolute": 0.16948264968237137
+  },
+  {
+   "g": [
+    11,
+    12
+   ],
+   "sources": "uwe over 1.5",
+   "held": 1173,
+   "covered": 0.9786871270247229,
+   "ln_residual_p16_p50_p84": [
+    -0.026382766987047425,
+    -0.0018301876904768903,
+    0.01249634388014651
+   ],
+   "median_absolute": 0.009130887063809635,
+   "p99_absolute": 0.5091943076778978
+  },
+  {
+   "g": [
+    12,
+    13
+   ],
+   "sources": "all",
+   "held": 6329,
+   "covered": 0.996681940274925,
+   "ln_residual_p16_p50_p84": [
+    -0.00363998447972596,
+    7.885642330077033e-06,
+    0.003502885759109018
+   ],
+   "median_absolute": 0.0019466295372104134,
+   "p99_absolute": 0.10697014205460234
+  },
+  {
+   "g": [
+    12,
+    13
+   ],
+   "sources": "uwe over 1.5",
+   "held": 1406,
+   "covered": 0.9921763869132291,
+   "ln_residual_p16_p50_p84": [
+    -0.010633853747667715,
+    3.483080869526256e-05,
+    0.010753021238898257
+   ],
+   "median_absolute": 0.00525181309487724,
+   "p99_absolute": 0.6158204031507885
+  },
+  {
+   "g": [
+    13,
+    14
+   ],
+   "sources": "all",
+   "held": 13619,
+   "covered": 0.9988985975475438,
+   "ln_residual_p16_p50_p84": [
+    -0.0011786079519811973,
+    7.27924797990527e-07,
+    0.001166638595514805
+   ],
+   "median_absolute": 0.000698578761842989,
+   "p99_absolute": 0.14006468779277054
+  },
+  {
+   "g": [
+    13,
+    14
+   ],
+   "sources": "uwe over 1.5",
+   "held": 2389,
+   "covered": 0.9970699037254082,
+   "ln_residual_p16_p50_p84": [
+    -0.0028025606638843715,
+    0.00018927147830857528,
+    0.0051713734123233195
+   ],
+   "median_absolute": 0.00175351915800758,
+   "p99_absolute": 0.4509152591440315
+  },
+  {
+   "g": [
+    14,
+    16
+   ],
+   "sources": "all",
+   "held": 84333,
+   "covered": 0.9993241080004269,
+   "ln_residual_p16_p50_p84": [
+    -0.0017985774826033629,
+    1.8042830898119094e-06,
+    0.0021470729338835645
+   ],
+   "median_absolute": 0.0012303332552147162,
+   "p99_absolute": 0.023366297218357368
+  },
+  {
+   "g": [
+    14,
+    16
+   ],
+   "sources": "uwe over 1.5",
+   "held": 6524,
+   "covered": 0.9950950337216432,
+   "ln_residual_p16_p50_p84": [
+    -0.00421016630165505,
+    -0.00041100533861478274,
+    0.004563587378246847
+   ],
+   "median_absolute": 0.0024298140734374464,
+   "p99_absolute": 0.0960428173397451
+  },
+  {
+   "g": [
+    16,
+    18
+   ],
+   "sources": "all",
+   "held": 300708,
+   "covered": 0.9998603296220918,
+   "ln_residual_p16_p50_p84": [
+    -0.0017024324950886474,
+    -6.909345619660033e-06,
+    0.001774066566403123
+   ],
+   "median_absolute": 0.0010805935198284944,
+   "p99_absolute": 0.0167999654378903
+  },
+  {
+   "g": [
+    16,
+    18
+   ],
+   "sources": "uwe over 1.5",
+   "held": 9246,
+   "covered": 0.9990266060999351,
+   "ln_residual_p16_p50_p84": [
+    -0.00542785912311136,
+    -9.282310163817811e-05,
+    0.00412441412816421
+   ],
+   "median_absolute": 0.0026025218694401423,
+   "p99_absolute": 0.07277983172812534
+  },
+  {
+   "g": [
+    18,
+    21
+   ],
+   "sources": "all",
+   "held": 2245535,
+   "covered": 0.9999982186873061,
+   "ln_residual_p16_p50_p84": [
+    -0.0033236253358016467,
+    2.4926993101455026e-06,
+    0.0029585002755444984
+   ],
+   "median_absolute": 0.001895572809477004,
+   "p99_absolute": 0.020628265680180342
+  },
+  {
+   "g": [
+    18,
+    21
+   ],
+   "sources": "uwe over 1.5",
+   "held": 46815,
+   "covered": 1.0,
+   "ln_residual_p16_p50_p84": [
+    -0.010779458681419088,
+    0.00034187384265784685,
+    0.007162970406664242
+   ],
+   "median_absolute": 0.004667486918769124,
+   "p99_absolute": 0.19593759269630856
+  }
+ ]
+}
