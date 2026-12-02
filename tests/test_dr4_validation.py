@@ -48,3 +48,13 @@ def test_the_documented_ruwe_is_recovered_from_sources_made_with_it():
     assert abs(z0 / 2.2 - 1) < 0.02
     assert abs(np.median(ruwe_scale.implied_u0(uwe, ruwe, nu, 2.2)) - 1.1) < 0.01
     assert ruwe_scale.ruwe_from_uwe(np.array([50.0]), np.array([500.0]), 1.0, 2.2)[0] < 50.0 / 2.2
+
+
+def test_the_offset_width_of_transits_is_recovered_and_is_zero_without_one():
+    import noise
+
+    generator = np.random.default_rng(9)
+    variance = np.full(4000, 0.0016)
+    mean = generator.normal(0.0, np.sqrt(variance + 0.03**2))
+    assert abs(noise.offset_width(mean, variance, 4000) - 0.03) < 0.002
+    assert noise.offset_width(generator.normal(0.0, 0.01, 4000), np.full(4000, 0.0016), 4000) == 0.0
