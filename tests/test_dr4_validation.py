@@ -25,3 +25,12 @@ def test_a_region_code_is_a_healpix_cell_one_level_a_digit():
     assert fetch_regions.cell_of("0") == (0, 0)
     assert fetch_regions.cell_of("B3") == (1, 47)
     assert fetch_regions.cell_of("32132") == (4, 3 * 256 + int("2132", 4))
+
+
+def test_a_cell_with_too_few_fitting_sources_gives_no_value():
+    import ruwe_scale
+
+    key = np.array([7, 7, 7, 7, 7, 9, 9])
+    table = ruwe_scale.medians(key, np.array([1.0, 5.0, 2.0, 4.0, 3.0, 8.0, 9.0]))
+    found = ruwe_scale.look(table, np.array([7, 9, 8, 11]))
+    assert found[0] == 3.0 and np.isnan(found[1:]).all()
