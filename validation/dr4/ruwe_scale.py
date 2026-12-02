@@ -1,9 +1,16 @@
-"""The scale of Gaia DR4's RUWE against the unit weight error of the release's own columns, uwe = sqrt(astrometric_chi2_al / (astrometric_n_good_obs_al - 6)).
+"""Gaia DR4's RUWE from the unit weight error of the release's own columns, by the definition of section 4.1.7.1 of the DR4 documentation (equations 4.13 to 4.20,
+https://gea.esac.esa.int/archive/documentation/GDR4/Data_processing/chap_cu3ast/sec_cu3ast_intro/ssec_cu3ast_errormodel.html):
 
-usage: python validation/dr4/ruwe_scale.py REGIONDIR [--json PATH] [--table PATH.npz]
+    nu = astrometric_n_good_obs_al - 6,  u = sqrt(astrometric_chi2_al / nu)
+    u_S = u / u0(G, nu_eff)
+    ruwe = G^-1( G(u_S; nu) / z0(G); nu ),  with G(u; nu) = sqrt(9 nu / 2) (u^(2/3) - 1 + 2 / (9 nu))
+
+The documentation draws z0(G) (its figure 4.4) and defines u0 as a percentile, and tabulates neither; both are fitted here from the published columns.
+
+usage: python validation/dr4/ruwe_scale.py REGIONDIR [--json PATH] [--table PATH.npz] [--check G NU_EFF CHI2 N_GOOD RUWE]
 REGIONDIR holds the files of fetch_regions.py. The sources of each file, sorted by source id, are split by one draw of numpy.random.default_rng(1852) into a fitting half and a held half.
-The table is the median of ln(ruwe / uwe) of the fitting half in cells of G, BP-RP and log10 uwe; where a cell holds fewer than MINIMUM sources it is that of its cell of G and log10 uwe, over all colours, and where that holds too few the source is not covered.
-Reported on the held half, by G: the share of sources covered, and the 16th, 50th and 84th percentiles and the 99th percentile of the absolute value of ln(ruwe / (uwe x table)). For comparison, the same with the table in G and BP-RP alone (a factor that does not depend on uwe).
+In each bin of G, z0 is the value at which the u0 implied by the fitting half's ruwe scatters least (median absolute ln) about its median in cells of nu_eff_used_in_astrometry; u0 is that median. A cell with fewer than MINIMUM_CELL sources takes the median of the wider cell; a bin of G with fewer than MINIMUM_BIN fitting sources has no value.
+Reported on the held half by G: the share covered and the percentiles of ln(ruwe / predicted); z0 and u0 per bin; and with --check the prediction for one source.
 Needs pyarrow beside numpy."""
 import argparse
 import json
@@ -11,42 +18,51 @@ from pathlib import Path
 
 import numpy as np
 
-SEED, MINIMUM = 1852, 5
-G_EDGES = np.concatenate([np.arange(3.0, 14.0, 0.1), np.arange(14.0, 21.01, 0.25)])
-COLOUR_EDGES = np.arange(-0.5, 4.01, 0.25)
-UWE_EDGES = np.arange(-0.3, 2.51, 0.05)  # log10 of the unit weight error
-REPORT_G = (3, 9, 11, 12, 13, 14, 16, 18, 21)
+SEED, MINIMUM_CELL, MINIMUM_BIN, SEARCH_SOURCES = 1852, 5, 100, 20000
+G_EDGES = np.concatenate([np.arange(7.0, 11.0, 0.25), np.arange(11.0, 13.99, 0.1), np.arange(14.0, 21.01, 0.25)])
+WIDTHS = (0.02, 0.1)  # the width of a nu_eff cell (per micron), and of the wider cell
+REPORT_G = (7, 9, 11, 12, 13, 14, 16, 18, 21)
+
+
+def gaussianised(u, nu):
+    """Equation 4.16."""
+    return np.sqrt(9.0 * nu / 2.0) * (u ** (2.0 / 3.0) - 1.0 + 2.0 / (9.0 * nu))
+
+
+def inverse(z, nu):
+    """The unit weight error whose gaussianised value is z (NaN where there is none)."""
+    base = 1.0 - 2.0 / (9.0 * nu) + z * np.sqrt(2.0 / (9.0 * nu))
+    return np.where(base > 0, base, np.nan) ** 1.5
+
+
+def ruwe_from_uwe(uwe, nu, u0, z0):
+    return inverse(gaussianised(uwe / u0, nu) / z0, nu)
+
+
+def implied_u0(uwe, ruwe, nu, z0):
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return uwe / inverse(z0 * gaussianised(ruwe, nu), nu)
 
 
 def load(directory):
-    """{"g", "colour", "uwe", "ruwe", "fit"} of the sources of every region that have a RUWE, a magnitude and more than 6 good observations."""
+    """{"g", "nu_eff", "uwe", "ruwe", "nu", "fit"} of the sources of every region that have a RUWE, a magnitude, an effective wavenumber and more than 6 good observations."""
     import pyarrow.parquet as pq
 
     generator = np.random.default_rng(SEED)
-    parts = {key: [] for key in ("g", "colour", "uwe", "ruwe", "fit")}
+    parts = {key: [] for key in ("g", "nu_eff", "uwe", "ruwe", "nu", "fit")}
     for path in sorted(Path(directory).glob("*.parquet")):
-        table = pq.read_table(path, columns=["source_id", "phot_g_mean_mag", "bp_rp", "ruwe", "astrometric_chi2_al", "astrometric_n_good_obs_al"])
+        table = pq.read_table(path, columns=["source_id", "phot_g_mean_mag", "nu_eff_used_in_astrometry", "ruwe", "astrometric_chi2_al", "astrometric_n_good_obs_al"])
         column = {name: table[name].to_numpy(zero_copy_only=False) for name in table.schema.names}
         order = np.argsort(column["source_id"], kind="stable")
         fit = generator.random(order.size) < 0.5
-        chi2, good, ruwe, g, colour = (np.asarray(column[name], dtype=float)[order] for name in ("astrometric_chi2_al", "astrometric_n_good_obs_al", "ruwe", "phot_g_mean_mag", "bp_rp"))
+        chi2, good, ruwe, g, nu_eff = (np.asarray(column[name], dtype=float)[order] for name in ("astrometric_chi2_al", "astrometric_n_good_obs_al", "ruwe", "phot_g_mean_mag", "nu_eff_used_in_astrometry"))
+        nu = good - 6
         with np.errstate(divide="ignore", invalid="ignore"):
-            uwe = np.sqrt(chi2 / (good - 6))
-        keep = np.isfinite(uwe) & (uwe > 0) & (good > 6) & np.isfinite(ruwe) & (ruwe > 0) & np.isfinite(g)
-        for key, values in (("g", g), ("colour", np.where(np.isfinite(colour), colour, -99.0)), ("uwe", uwe), ("ruwe", ruwe), ("fit", fit)):
+            uwe = np.sqrt(chi2 / nu)
+        keep = np.isfinite(uwe) & (uwe > 0) & (nu > 0) & np.isfinite(ruwe) & (ruwe > 0) & np.isfinite(g) & np.isfinite(nu_eff)
+        for key, values in (("g", g), ("nu_eff", nu_eff), ("uwe", uwe), ("ruwe", ruwe), ("nu", nu), ("fit", fit)):
             parts[key].append(values[keep])
     return {key: np.concatenate(values) for key, values in parts.items()}
-
-
-def cells(values, edges):
-    return np.clip(np.searchsorted(edges, values, side="right") - 1, 0, len(edges) - 2)
-
-
-def keys(data, use_colour, use_uwe):
-    g = cells(data["g"], G_EDGES)
-    colour = np.where(data["colour"] < -90, len(COLOUR_EDGES), cells(data["colour"], COLOUR_EDGES)) if use_colour else np.zeros_like(g)
-    uwe = cells(np.log10(data["uwe"]), UWE_EDGES) if use_uwe else np.zeros_like(g)
-    return (g * 100 + colour) * 1000 + uwe
 
 
 def medians(key, values):
@@ -61,28 +77,74 @@ def medians(key, values):
 def look(table, key):
     unique, middle, count = table
     index = np.clip(np.searchsorted(unique, key), 0, len(unique) - 1)
-    found = (unique[index] == key) & (count[index] >= MINIMUM)
+    found = (unique[index] == key) & (count[index] >= MINIMUM_CELL)
     return np.where(found, middle[index], np.nan)
 
 
-def predict(data, use_uwe):
-    """ln(ruwe / uwe) of the table made on the fitting half, for every source (NaN where not covered), and the table of the cells with colour."""
-    fit = data["fit"]
-    value = np.log(data["ruwe"] / data["uwe"])
-    out = None
-    first = None
-    for use_colour in (True, False):
-        key = keys(data, use_colour, use_uwe)
-        table = medians(key[fit], value[fit])
-        found = look(table, key)
-        out = found if out is None else np.where(np.isfinite(out), out, found)
-        first = table if first is None else first
-    return out, first
+def scatter(z0, uwe, ruwe, nu, cell):
+    with np.errstate(invalid="ignore", divide="ignore"):
+        value = np.log(implied_u0(uwe, ruwe, nu, z0))
+    ok = np.isfinite(value)
+    if not ok.any():
+        return np.inf
+    residual = value[ok] - look(medians(cell[ok], value[ok]), cell[ok])
+    residual = residual[np.isfinite(residual)]
+    return float(np.median(np.abs(residual))) if residual.size else np.inf
 
 
-def report(data, use_uwe):
-    predicted, table = predict(data, use_uwe)
-    residual = np.log(data["ruwe"] / data["uwe"]) - predicted
+def fit_z0(uwe, ruwe, nu, nu_eff, low=0.7, high=8.0):
+    cell = np.floor(nu_eff / WIDTHS[0]).astype(np.int64)
+    for points in (50, 40):
+        grid = np.exp(np.linspace(np.log(low), np.log(high), points))
+        best = int(np.argmin([scatter(z, uwe, ruwe, nu, cell) for z in grid]))
+        low, high = grid[max(best - 1, 0)], grid[min(best + 1, points - 1)]
+    return float(grid[best])
+
+
+def fit_scale(data):
+    """(z0 per bin of G, NaN where a bin has too few sources; [(table of the narrow cells, table of the wide cells) or None per bin]) from the fitting half."""
+    generator = np.random.default_rng(SEED)
+    bins = np.clip(np.searchsorted(G_EDGES, data["g"], side="right") - 1, -1, len(G_EDGES) - 2)
+    bins = np.where((data["g"] >= G_EDGES[0]) & (data["g"] < G_EDGES[-1]), bins, -1)
+    z0, tables = np.full(len(G_EDGES) - 1, np.nan), [None] * (len(G_EDGES) - 1)
+    for index in range(len(G_EDGES) - 1):
+        rows = np.flatnonzero(data["fit"] & (bins == index))
+        if rows.size < MINIMUM_BIN:
+            continue
+        some = generator.choice(rows, min(SEARCH_SOURCES, rows.size), replace=False)
+        z0[index] = fit_z0(data["uwe"][some], data["ruwe"][some], data["nu"][some], data["nu_eff"][some])
+        u0 = implied_u0(data["uwe"][rows], data["ruwe"][rows], data["nu"][rows], z0[index])
+        ok = np.isfinite(u0)
+        tables[index] = tuple(medians(np.floor(data["nu_eff"][rows][ok] / width).astype(np.int64), u0[ok]) for width in WIDTHS)
+    return z0, tables, bins
+
+
+def predict(data, z0, tables, bins):
+    out = np.full(data["g"].size, np.nan)
+    for index, table in enumerate(tables):
+        if table is None:
+            continue
+        rows = np.flatnonzero(bins == index)
+        narrow, wide = (look(t, np.floor(data["nu_eff"][rows] / width).astype(np.int64)) for t, width in zip(table, WIDTHS))
+        u0 = np.where(np.isfinite(narrow), narrow, wide)
+        with np.errstate(invalid="ignore"):
+            out[rows] = ruwe_from_uwe(data["uwe"][rows], data["nu"][rows], u0, z0[index])
+    return out
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("regions")
+    parser.add_argument("--json")
+    parser.add_argument("--table")
+    parser.add_argument("--check", nargs=5, type=float, metavar=("G", "NU_EFF", "CHI2", "N_GOOD", "RUWE"))
+    arguments = parser.parse_args(argv)
+    data = load(arguments.regions)
+    print(f"{data['g'].size} sources, {int(data['fit'].sum())} in the fitting half", flush=True)
+    z0, tables, bins = fit_scale(data)
+    predicted = predict(data, z0, tables, bins)
+    with np.errstate(invalid="ignore"):
+        residual = np.log(data["ruwe"] / predicted)
     held = ~data["fit"]
     rows = []
     for low, high in zip(REPORT_G[:-1], REPORT_G[1:]):
@@ -92,28 +154,23 @@ def report(data, use_uwe):
             if covered.sum() < 20:
                 continue
             r = residual[covered]
-            rows.append({"g": [low, high], "sources": name, "held": int(mask.sum()), "covered": float(covered.sum() / mask.sum()),
-                         "ln_residual_p16_p50_p84": [float(v) for v in np.percentile(r, [16, 50, 84])], "ln_residual_p99_absolute": float(np.percentile(np.abs(r), 99))})
-    return rows, table
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("regions")
-    parser.add_argument("--json")
-    parser.add_argument("--table")
-    arguments = parser.parse_args(argv)
-    data = load(arguments.regions)
-    print(f"{data['g'].size} sources, {int(data['fit'].sum())} in the fitting half", flush=True)
-    result = {"sources": int(data["g"].size)}
-    for name, use_uwe in (("with_uwe", True), ("factor_of_g_and_colour_alone", False)):
-        rows, table = report(data, use_uwe)
-        result[name] = rows
-        print(name)
-        for row in rows:
-            print(f"  G {row['g']} {row['sources']}: held {row['held']}, covered {row['covered']:.3f}, ln residual p16/50/84 {np.round(row['ln_residual_p16_p50_p84'], 4)}, p99 abs {row['ln_residual_p99_absolute']:.4f}")
-        if use_uwe and arguments.table:
-            np.savez_compressed(arguments.table, key=table[0], median=table[1], count=table[2], g_edges=G_EDGES, colour_edges=COLOUR_EDGES, uwe_edges=UWE_EDGES)
+            rows.append({"g": [low, high], "sources": name, "held": int(mask.sum()), "covered": float(covered.sum() / mask.sum()), "ln_residual_p16_p50_p84": [float(v) for v in np.percentile(r, [16, 50, 84])],
+                         "median_absolute": float(np.median(np.abs(r))), "p99_absolute": float(np.percentile(np.abs(r), 99))})
+            print(f"G {low}-{high} {name}: held {mask.sum()}, covered {rows[-1]['covered']:.3f}, ln residual p16/50/84 {np.round(rows[-1]['ln_residual_p16_p50_p84'], 4)}, median abs {rows[-1]['median_absolute']:.4f}, p99 abs {rows[-1]['p99_absolute']:.4f}")
+    scale = [{"g": [float(round(G_EDGES[i], 2)), float(round(G_EDGES[i + 1], 2))], "z0": float(z0[i]), "u0_median": float(np.median(tables[i][1][1]))} for i in range(len(z0)) if tables[i] is not None]
+    for entry in scale:
+        print(f"  G {entry['g']}: z0 {entry['z0']:.3f}, u0 (median of the wide cells) {entry['u0_median']:.3f}")
+    result = {"sources": int(data["g"].size), "held": rows, "scale": scale}
+    if arguments.check:
+        g, nu_eff, chi2, good, ruwe = arguments.check
+        one = {"g": np.array([g]), "nu_eff": np.array([nu_eff]), "nu": np.array([good - 6]), "uwe": np.array([np.sqrt(chi2 / (good - 6))])}
+        which = np.clip(np.searchsorted(G_EDGES, one["g"], side="right") - 1, 0, len(G_EDGES) - 2)
+        value = float(predict(one, z0, tables, which)[0])
+        result["check"] = {"g": g, "uwe": float(one["uwe"][0]), "z0": float(z0[which[0]]), "predicted": value, "catalogue": ruwe}
+        print("check:", result["check"])
+    if arguments.table:
+        filled = [i for i, t in enumerate(tables) if t is not None]
+        np.savez_compressed(arguments.table, g_edges=G_EDGES, z0=z0, widths=np.array(WIDTHS), **{f"u0_{i}_{j}_{name}": tables[i][j][k] for i in filled for j in (0, 1) for k, name in enumerate(("cell", "median", "count"))})
     if arguments.json:
         Path(arguments.json).write_text(json.dumps(result, indent=1) + "\n")
 
