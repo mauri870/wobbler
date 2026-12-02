@@ -1,0 +1,50 @@
+"""The DR4 validation's arithmetic: on-board mission time to a Julian date, the intervals of the gaps, and the matching of observed to forecast transits, on made values."""
+import sys
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "validation" / "dr4"))
+import check_scans  # noqa: E402
+import fetch_regions  # noqa: E402
+
+
+def test_the_reference_revolution_of_mission_time_is_j2015():
+    assert abs(float(check_scans.obmt_to_jd(1717.6256 * 21600e9)) - 2457023.75) < 1e-6
+    assert abs(float(check_scans.obmt_to_jd((1717.6256 + 4) * 21600e9)) - (2457023.75 + 4 * 365.25 / 1461)) < 1e-6
+
+
+def test_a_forecast_transit_inside_a_gap_is_not_counted_as_missed():
+    forecast = {"1": [(10.0, 0.0, 0.1), (11.0, 0.0, 0.1), (12.0, 0.0, 0.1)]}
+    seen = {"1": [(10.0, 0.0, 0.1, 9), (12.5, 0.0, 0.1, 9)]}
+    result = check_scans.compare(seen, forecast, gaps=[(10.9, 11.1)])
+    assert (result["observed_matched"], result["predicted_in_gaps"], result["observed_share_of_predicted_outside_gaps"]) == (1, 1, 0.5)
+
+
+def test_a_region_code_is_a_healpix_cell_one_level_a_digit():
+    assert fetch_regions.cell_of("0") == (0, 0)
+    assert fetch_regions.cell_of("B3") == (1, 47)
+    assert fetch_regions.cell_of("32132") == (4, 3 * 256 + int("2132", 4))
+
+
+def test_a_cell_with_too_few_fitting_sources_gives_no_value():
+    import ruwe_scale
+
+    key = np.array([7, 7, 7, 7, 7, 9, 9])
+    table = ruwe_scale.medians(key, np.array([1.0, 5.0, 2.0, 4.0, 3.0, 8.0, 9.0]))
+    found = ruwe_scale.look(table, np.array([7, 9, 8, 11]))
+    assert found[0] == 3.0 and np.isnan(found[1:]).all()
+
+
+def test_the_documented_ruwe_is_recovered_from_sources_made_with_it():
+    import ruwe_scale
+
+    generator = np.random.default_rng(5)
+    nu_eff = generator.uniform(1.3, 1.5, 6000)
+    uwe = np.exp(generator.uniform(0.0, 3.0, 6000))
+    nu = generator.integers(300, 900, 6000).astype(float)
+    ruwe = ruwe_scale.ruwe_from_uwe(uwe, nu, 1.1 + 0.4 * (nu_eff - 1.4), 2.2)
+    z0 = ruwe_scale.fit_z0(uwe, ruwe, nu, nu_eff)
+    assert abs(z0 / 2.2 - 1) < 0.02
+    assert abs(np.median(ruwe_scale.implied_u0(uwe, ruwe, nu, 2.2)) - 1.1) < 0.01
+    assert ruwe_scale.ruwe_from_uwe(np.array([50.0]), np.array([500.0]), 1.0, 2.2)[0] < 50.0 / 2.2

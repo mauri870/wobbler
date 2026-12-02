@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `wobbler.ruwe.ruwe_dr4`: Gaia DR4's `ruwe` of a unit weight error on DR4's scale, by the definition of section 4.1.7.1 of the DR4 documentation, with z0(G) and u0(G, nu_eff) fitted to DR4's published columns (`tables/ruwe_dr4.json`). The simulation still predicts the DR3 and DR2 windows only.
+- `validation/dr4/`: scripts that fetch DR4's bulk files, compare GOST's forecast with DR4's observed transits and fit the tables above.
+
 ## 0.1.0 - 2026-11-24
 
 First release.
