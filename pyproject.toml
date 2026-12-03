@@ -1,6 +1,6 @@
 [project]
 name = "wobbler"
-version = "0.1.0"
+version = "0.2.0"
 description = "Fast forward modelling of Gaia's astrometric solutions for stars with orbital companions: RUWE, excess noise and parallax of many orbits at once, on a CPU or a GPU."
 dynamic = ["readme"]
 license = "MIT"

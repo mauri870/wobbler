@@ -36,7 +36,7 @@ For 14,400 cases of a 191-epoch scan, wobbler takes 0.034 s on 16 CPU threads an
 
 ```text
 uv pip install torch --index-url https://download.pytorch.org/whl/cpu   # rocm7.2 for AMD, cu128 for NVIDIA
-uv pip install "wobbler[torch] @ git+https://github.com/mauri870/wobbler@v0.1.0"
+uv pip install "wobbler[torch] @ git+https://github.com/mauri870/wobbler@v0.2.0"
 ```
 
 Add the `gaiamock` extra for `Scan.from_position` (Gaia's scanning law at a sky position). Its unbinned mode, `simulate_fit(..., binned=False, position=(ra, dec))` with `Scan.from_position(..., binned=False)`, also needs `individual_ccds.zip` and `healpix_16_med_ruwe.npz` from the link in gaiamock's README, installed with `gaiamock-download`.
