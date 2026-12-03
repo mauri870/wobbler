@@ -77,9 +77,52 @@ def test_the_excess_noise_is_rescaled_by_u0_and_is_zero_below_it():
     pytest.importorskip("torch")
     import orbits
 
-    residual, error = np.full(500, 0.2), 0.1  # a unit weight error of 2
-    assert orbits.excess_noise(residual, error, 500, 1.0) == pytest.approx(0.1 * np.sqrt(3), rel=1e-6)
-    assert orbits.excess_noise(residual, error, 500, 2.0) == 0.0
+    epsilon = 0.1 * np.sqrt(3)  # equation 4.21's value for equal errors of 0.1 and a unit weight error of 2
+    assert orbits.rescaled(epsilon, 2.0, 1.0) == pytest.approx(epsilon)
+    assert orbits.rescaled(epsilon, 2.0, 2.0) == 0.0 and orbits.rescaled(0.0, 0.9, 0.5) == 0.0
+
+
+def scans(count, seed):
+    """A five-parameter design of `count` measurements at random angles and times, and its generator."""
+    generator = np.random.default_rng(seed)
+    psi, t = generator.uniform(0, 2 * np.pi, count), generator.uniform(-2.75, 2.75, count)
+    plx = np.sin(2 * np.pi * t + psi)
+    return np.column_stack([np.sin(psi), t * np.sin(psi), np.cos(psi), t * np.cos(psi), plx]), generator
+
+
+@pytest.mark.torch_cpu
+def test_a_scatter_that_gives_equation_421_an_excess_gives_none_under_agis_downweighting():
+    pytest.importorskip("torch")
+    import orbits
+
+    x, generator = scans(900, 3)
+    error = np.full(900, 0.2)
+    observed = generator.normal(0.0, 0.2, 900)  # noise of the errors; this draw's chi-square is above n, so equation 4.21 with every weight 1 gives an excess
+    assert np.sum((orbits.weighted_residuals(x, observed, error**2, np.ones(900)) / error) ** 2) > 900 - 6
+    assert orbits.downweighted_excess(x, observed, error) == 0.0
+
+
+@pytest.mark.torch_cpu
+def test_gross_outliers_do_not_make_excess_noise():
+    pytest.importorskip("torch")
+    import orbits
+
+    x, generator = scans(900, 4)
+    error = np.full(900, 0.2)
+    observed = generator.normal(0.0, 0.2, 900)
+    observed[::50] += 2.0  # 2 percent of the measurements, 10 errors away
+    assert orbits.downweighted_excess(x, observed, error) < 0.04
+
+
+@pytest.mark.torch_cpu
+def test_a_large_excess_is_found_a_little_low_as_the_downweights_cut_its_wings():
+    pytest.importorskip("torch")
+    import orbits
+
+    x, generator = scans(4000, 5)
+    error = np.full(4000, 0.2)
+    observed = generator.normal(0.0, np.hypot(0.2, 0.4), 4000)
+    assert 0.34 < orbits.downweighted_excess(x, observed, error) < 0.40
 
 
 @pytest.mark.torch_cpu
