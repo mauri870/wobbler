@@ -39,7 +39,7 @@ class Scan:
 
     @classmethod
     def from_gost(cls, path, device=None, target=None, window=None):
-        """The scan of the table at `path`, sorted by time. `target` selects the rows of that name in the Target column, which a GOST export of a batch of positions has (the first column of the CSV that was uploaded); `window` ("DR3" or "DR2") keeps the rows with low < jd < high of wobbler.WINDOWS[window]. With no target every row is read."""
+        """The scan of the table at `path`, sorted by time. `target` selects the rows of that name in the Target column, which a GOST export of a batch of positions has (the first column of the CSV that was uploaded); `window` ("DR2", "DR3" or "DR4") keeps the rows with low < jd < high of wobbler.WINDOWS[window]. With no target every row is read."""
         from .gaiafit import WINDOWS
 
         if window is not None and window not in WINDOWS:
@@ -93,11 +93,13 @@ class Scan:
 
     @classmethod
     def from_position(cls, ra_deg, dec_deg, window="DR3", device=None, binned=True):
-        """The scan of the star at (ra_deg, dec_deg) from the precomputed scanning law of gaiamock (https://github.com/kareemelbadry/gaiamock; gaiamock.get_gost_one_position, the nearest of its 49,152 sky positions), sorted by time, with one epoch per field-of-view transit, or with `binned=False` one per CCD (gaiamock's unbinned mode, from the 3,072 sky positions of its level-16 scans; needs its file individual_ccds.zip, installed with `gaiamock-download individual_ccds.zip`). `window` is "DR3" (gaiamock's DR3 window) or "DR2" (the same epochs cut at the end of DR2's data). Needs gaiamock and its scanning-law data: `pip install gaiamock==1.0.0`, then `gaiamock-download` (GAIAMOCK_DATA_DIR sets where the data is kept)."""
+        """The scan of the star at (ra_deg, dec_deg) from the precomputed scanning law of gaiamock (https://github.com/kareemelbadry/gaiamock; gaiamock.get_gost_one_position, the nearest of its 49,152 sky positions), sorted by time, with one epoch per field-of-view transit, or with `binned=False` one per CCD (gaiamock's unbinned mode, from the 3,072 sky positions of its level-16 scans; needs its file individual_ccds.zip, installed with `gaiamock-download individual_ccds.zip`). `window` is "DR3" (gaiamock's DR3 window) or "DR2" (the same epochs cut at the end of DR2's data); "DR4" is refused, since gaiamock's law here is DR3's and ends before DR4's data: read a GOST export with from_gost. Needs gaiamock and its scanning-law data: `pip install gaiamock==1.0.0`, then `gaiamock-download` (GAIAMOCK_DATA_DIR sets where the data is kept)."""
         from .gaiafit import WINDOWS
 
         if window not in WINDOWS:
             raise ValueError(f"window must be one of {sorted(WINDOWS)}, not {window!r}")
+        if window == "DR4":
+            raise ValueError("gaiamock's scanning law here is DR3's and ends before DR4's data: read a DR4 scan from a GOST export (Scan.from_gost(path, window=\"DR4\"))")
         try:
             from gaiamock.gaiamock import fetch_table_element, get_gost_one_position
         except ImportError as error:

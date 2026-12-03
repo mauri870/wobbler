@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `simulate_fit` fits a DR4 window (`wobbler.WINDOWS["DR4"]`, given by name in `windows`) beside DR3's and DR2's, with the same standard normals on every window, DR4's per-CCD error by G (`wobbler.dr4_ccd_error`, `tables/dr4_ccd_error.json`) times u0(G, nu_eff), and DR4's `ruwe`. Its excess noise is not simulated (NaN). The default windows are still DR3 and DR2.
+- `Scan.from_gost(path, window="DR4")` cuts a GOST export to DR4's data; `Scan.from_position` refuses DR4, since gaiamock's scanning law there is DR3's.
+
 ## 0.2.0 - 2026-12-03
 
 - `wobbler.ruwe.ruwe_dr4`: Gaia DR4's `ruwe` of a unit weight error on DR4's scale, by the definition of section 4.1.7.1 of the DR4 documentation, with z0(G) and u0(G, nu_eff) fitted to DR4's published columns (`tables/ruwe_dr4.json`). The simulation still predicts the DR3 and DR2 windows only.

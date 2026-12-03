@@ -67,6 +67,17 @@ print(np.median(ruwe_dr2[fit.windows["DR2"]["ok"]].numpy()))
 
 Gaia DR4 redefines the RUWE. `wobbler.ruwe.ruwe_dr4(uwe, degrees_of_freedom, G, nu_eff)` turns a unit weight error on DR4's scale into DR4's `ruwe`. The same `ruwe` is a different `uwe / u0` at each magnitude: at nu_eff 1.43, a DR4 `ruwe` of 1.4 is 1.72 at G 10, 2.4 at G 11.25 and 1.46 at G 16.
 
+A DR4 window is fitted beside the others when it is named, on a scan read from a GOST export (`Scan.from_gost`):
+
+```python
+from wobbler import DR4_REFERENCE_JD, WINDOWS, Scan, simulate_fit
+
+scan = Scan.from_gost("gost.csv")
+fit = simulate_fit(scan, orbit, a1_au=1.0, parallax_mas=np.array([2.0]), G=13.8, nu_eff=1.481, windows={name: WINDOWS[name] for name in ("DR2", "DR3", "DR4")}, reference_jd=DR4_REFERENCE_JD, parameters=True)
+```
+
+`t_peri_days` counts from `reference_jd`. DR4's window takes the CCD error DR4 measured and gives DR4's `ruwe`; it does not simulate DR4's excess noise.
+
 More in `examples/`.
 
 ## Licence
