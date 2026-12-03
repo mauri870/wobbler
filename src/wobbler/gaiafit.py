@@ -12,7 +12,9 @@ What the three outputs are, and are not:
 - excess_noise is the root e of sum r^2 / (sigma^2 + e^2) = N - 5 over the residuals r of that first fit, not Gaia's astrometric_excess_noise, which Gaia computes from the CCD-level observations. It is 0 when the reduced chi-square is at most 1 and is not bounded above.
 - The "DR2" window is gaiamock's DR3 window logic (the same error model, rejection and bright-star noise) cut at the end of DR2's data; gaiamock has no DR2 model of its own, so it is not DR2's own error model.
 """
+import json
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -36,7 +38,27 @@ BRIGHT_LIMIT, BRIGHT_EXTRA_NOISE = 13.0, 0.04
 MINIMUM_VISIBILITY_PERIODS, MINIMUM_EPOCHS, VISIBILITY_GAP_DAYS = 5, 6, 4.0
 GPU_MIN_CASES = 700  # the run size from which device=None takes the GPU: per case, simulate_fit on the GPU is at least 20 percent faster than on 16 CPU threads from 700 cases and at every larger size, in each of three runs (GPU over CPU 0.55, 0.67 and 0.62 at 700 cases, 0.84 in one run at 500, 0.39 to 0.42 at 1,000, 0.07 at 20,000; RX 7900 XTX against Ryzen 9 9950X3D, benchmarks/crossover.py)
 PARAMETER_KEYS = ("pmra_mas_yr", "pmdec_mas_yr", "parallax_error_mas", "pmra_error_mas_yr", "pmdec_error_mas_yr")  # the extra outputs of simulate_fit(parameters=True)
-WINDOWS = {"DR3": (2456891.5, 2457902.0), "DR2": (2456891.5, 2457531.5)}  # JD ranges: gaiamock's DR3 window, and the same logic cut at the end of the DR2 data (2016-05-23) with the DR3 error model
+# JD ranges: gaiamock's DR3 window, the same logic cut at the end of the DR2 data (2016-05-23) with the DR3 error model, and DR4's data, 2014-07-25 10:30 to 2020-01-20 22:00 UTC (https://www.cosmos.esa.int/web/gaia/dr4)
+WINDOWS = {"DR3": (2456891.5, 2457902.0), "DR2": (2456891.5, 2457531.5), "DR4": (2456863.9375, 2458869.4166667)}
+DEFAULT_WINDOWS = ("DR3", "DR2")  # what simulate_fit fits when no windows are given
+DR4_REFERENCE_JD = 2457936.875  # J2017.5, the reference epoch of DR4's astrometry and of the epochs of periastron of its orbits
+DR4_CCDS_PER_TRANSIT = 9
+DR4_PARAMETERS = 6  # of DR4's astrometric solution, the degrees of freedom that its unit weight error takes off
+
+
+_DR4_ERRORS = json.loads((Path(__file__).parent / "tables" / "dr4_ccd_error.json").read_text())
+
+
+def dr4_ccd_error(G, device=None):
+    """The along-scan error in mas of one CCD in Gaia DR4 for a star of magnitude G: the median over quiet stars of DR4's golden sample (tables/dr4_ccd_error.json, validation/dr4/ccd_error_table.py), interpolated between the bins of 0.25 mag; NaN for G under 9 or over 16."""
+    device = pick_device(G, device=device)
+    grid, table = as_tensor(_DR4_ERRORS["g"], device), as_tensor(_DR4_ERRORS["ccd_error_mas"], device)
+    g = as_tensor(G, device)
+    clamped = torch.clamp(g, grid[0], grid[-1])
+    upper = torch.clamp(torch.searchsorted(grid, clamped.contiguous(), right=True), 1, len(grid) - 1)
+    x0, x1, y0, y1 = grid[upper - 1], grid[upper], table[upper - 1], table[upper]
+    value = y0 + (clamped - x0) / (x1 - x0) * (y1 - y0)
+    return torch.where((g >= 9.0) & (g <= 16.0), value, torch.full_like(value, float("nan")))
 
 
 def epoch_error(G, device=None):
@@ -222,6 +244,26 @@ class SimFit:
         return {name: values["parallax_mas"] for name, values in self.windows.items()}
 
 
+def _dr4_slice(out, scan, inside, magnitude, nu_eff, observe_at, draw, keep, t, parameters, ruwe_wanted, start, stop, count, device):
+    """Write the DR4 window of a slice into `out`. The abscissae are made with the same standard normals as the other windows and DR4's own noise, its CCD error over sqrt(DR4_CCDS_PER_TRANSIT) a transit times u0(G, nu_eff); the fit is weighted with the CCD error without u0, as DR4's
+    formal errors are. The unit weight error is that of the unbinned fit, whose chi-square within transits is taken at its expected value, and the ruwe is DR4's of it. The excess noise is DR4's own downweighted solution and is not simulated (NaN)."""
+    u0_cases = _ruwe_module._dr4(magnitude, nu_eff, device)[1]
+    formal = (dr4_ccd_error(magnitude, device=device) / DR4_CCDS_PER_TRANSIT**0.5)[:, None]
+    zero = torch.zeros((), dtype=torch.float64, device=device)
+    observed = observe_at(formal * u0_cases[:, None], torch.zeros_like(magnitude), zero)
+    fit = fit_five_parameter(t[inside], scan.psi[inside], scan.plx_factor[inside], observed[:, inside], formal, keep=keep[:, inside], errors=parameters, device=device, binned=False)
+    n = fit["n_epochs"]
+    freedom = n * DR4_CCDS_PER_TRANSIT - DR4_PARAMETERS
+    uwe = torch.sqrt((n * (DR4_CCDS_PER_TRANSIT - 1) * u0_cases**2 + fit["chi2"]) / freedom)
+    values = {"uwe": uwe, "excess_noise": torch.full_like(uwe, float("nan")), "parallax_mas": fit["parameters"][:, 4], "n_epochs": n, "ok": fit["ok"]}
+    if ruwe_wanted:
+        values["ruwe"] = _ruwe_module.ruwe_dr4(uwe, freedom, magnitude, nu_eff, device=device)
+    if parameters:
+        values |= dict(zip(PARAMETER_KEYS, (fit["parameters"][:, 1], fit["parameters"][:, 3], *(fit["parameter_errors"][:, k] for k in (4, 1, 3)))))
+    for key, value in values.items():
+        out[key][start:stop] = value[:count]
+
+
 def simulate_fit(scan, orb, a1_au, parallax_mas, G, flux_ratio=0.0, n_orient=1, inclination=None, node=None, windows=None, pm=(0.0, 0.0), seed=0, noise=None, device=None, reference_jd=DR3_REFERENCE_JD, chunk=None, nu_eff=None, formal_error_factor=1.0, uwe_factor=None, primary_mass=None, parameters=False, binned=None, position=None, sky_map=None):
     """Fit the astrometry that Gaia would record of a star on an orbit, for every true parallax in `parallax_mas` and `n_orient` orientations of the orbit, on `device`: 'cpu', 'cuda', or None (the default), which takes the GPU when torch sees one and the run has at least GPU_MIN_CASES cases, else the CPU.
 
@@ -229,6 +271,7 @@ def simulate_fit(scan, orb, a1_au, parallax_mas, G, flux_ratio=0.0, n_orient=1, 
     parallax_mas: the true parallaxes (array); G: the magnitude of the star, a number or an array with one value per parallax (sets the epoch error and the bright-star term). flux_ratio: the companion's flux over the primary's in the G band, a number or a function of the companion's mass in solar masses (0 is a dark companion, the default). With a luminous companion the photocentre's orbit is the primary's reflex orbit times R = 1 - l (1 + M1 / M2), with l the companion's share of the light (wobbler.photocentre_ratio), and `primary_mass` (solar masses) is needed: M2 follows from a1 sin i, the period and the inclination of each case by the mass function. R is negative where the companion carries more light than its share of the mass, and a0_mas of the result is then negative (the same orbit half a turn on). The epoch error uses the G of the star, which is the total light.
     The orientations: the inclinations are drawn isotropically (cos i uniform on 0 to 1) and the nodes uniformly, or given as `inclination` / `node` arrays of shape (orientations,) or (parallaxes, orientations).
     windows: {name: (jd_low, jd_high)}, default the DR3 and DR2 windows; the noise is drawn once for all the epochs of a case, so the epochs that two windows share carry the same noise.
+    A window named "DR4" is fitted with DR4's own noise and scale (_dr4_slice): it needs nu_eff and binned epochs, uses the same standard normals as the other windows, and takes no extra bright-star noise, uwe_factor or formal_error_factor; its excess_noise is NaN. For DR4 orbits, whose epochs of periastron count from J2017.5, pass reference_jd=DR4_REFERENCE_JD.
     pm: (pmra, pmdec) in mas/yr, the barycentre's proper motion (the fit absorbs it). seed: the seed of the draws. With noise=None the noise is drawn on `device` by a torch.Generator seeded from the seed and the index of the slice, so a run is reproducible on its device and with its chunk size, and a CPU and a GPU give different draws for the same seed; the orientations (when not given) are drawn on the host by numpy's generator. noise: a dict {keep, z_err, z_extra, extra} of draws (NumPy arrays or tensors of shape (cases, epochs) and (cases,)), to feed any backend the same cases; with it the draws are not generated.
     nu_eff: the effective wavenumber nu_eff_used_in_astrometry of the star (a number or one per parallax; per micron): with it each window has `ruwe`, the unit weight error divided by Gaia DR3's u0(G, nu_eff) (wobbler.ruwe.u0); without it there is no `ruwe`, because u0 depends on the colour, and the result carries `uwe`, the unit weight error, which is always given. formal_error_factor: the factor f by which the errors that the fit weights with are smaller than the errors that the noise is drawn with, sigma_formal = sigma_real / f (a number, one per parallax, or a function of the magnitude G that returns it); 1 (the default) weights with the errors of the noise, as gaiamock does; a larger f raises the unit weight error, by less than f. uwe_factor: how the simulated unit weight error and RUWE are brought to the scale of Gaia DR3's, which the raw simulation falls short of (up to 1.9 times near G 11.3). The default, "orbit" when binned, gives each case sqrt(f(G)^2 + B(G)^2 (w^2 - 1)) with w its raw unit weight error, f the single-star factor (wobbler.uwe_factor) and B the orbit factor (wobbler.uwe_factor.orbit_factor), both measured on DR3 stars. With `binned=False` the default is wobbler.unbinned_factor(G), the factor of single stars measured for the unbinned mode (it multiplies the raw value; it has no orbit part, and the binned mode is better for stars with a detected orbit). A number, one per parallax, or a function of the magnitude G multiplies the raw value instead (the function wobbler.uwe_factor gives f times w); 1 gives the raw simulation. Their measured ranges are in the docstring of wobbler.uwe_factor and in tables/uwe_orbit_factor_dr3.json.
     binned: None (the default) takes `scan.binned`, which Scan.from_position sets from its own `binned`; True for gaiamock's default mode, one epoch per field-of-view transit. False for its unbinned mode (wobbler.unbinned), for single stars and weak orbits; the map file healpix_16_med_ruwe.npz must be downloaded (gaiamock-download): `scan` holds one measurement per CCD (Scan.from_position(..., binned=False)), the noise of a case is drawn with the per-CCD error of G plus the term of the median RUWE at `position` (ra, dec in degrees; default `scan.position`, which Scan.from_position sets; needed) plus 0.01 mas times one standard normal draw per case, there is no bright-star extra noise, and the fit weights with the per-CCD error and does not correct the reduced chi-square for binning. sky_map: the path of healpix_16_med_ruwe.npz, else the file in $GAIAMOCK_DATA_DIR or ~/.gaiamock. A `noise` dict for the unbinned mode holds keep, z_err and jitter (cases,); z_extra and extra are not used.
@@ -246,7 +289,11 @@ def simulate_fit(scan, orb, a1_au, parallax_mas, G, flux_ratio=0.0, n_orient=1, 
     if device is None:
         device = torch.device("cuda" if cases >= GPU_MIN_CASES and _tensor.default_device().type == "cuda" else "cpu")
     device = torch.device(device)
-    windows = WINDOWS if windows is None else windows
+    windows = {name: WINDOWS[name] for name in DEFAULT_WINDOWS} if windows is None else windows
+    if "DR4" in windows and nu_eff is None:
+        raise ValueError("the DR4 window needs nu_eff: DR4's noise is its CCD error times u0(G, nu_eff), and its ruwe divides by it")
+    if "DR4" in windows and not binned:
+        raise ValueError("the DR4 window is binned, one epoch a transit: pass binned=True")
     parallax = np.atleast_1d(np.asarray(parallax_mas, dtype=float))
     rng = np.random.default_rng(seed)
     shape = (len(parallax), n_orient)
@@ -320,14 +367,21 @@ def simulate_fit(scan, orb, a1_au, parallax_mas, G, flux_ratio=0.0, n_orient=1, 
             draw = {key: take(noise[key], rows) for key in (("keep", "z_err", "z_extra", "extra") if binned else ("keep", "z_err"))}
             if not binned:
                 draw["z_extra"], draw["extra"] = torch.zeros((), dtype=torch.float64, device=device), torch.zeros(chunk, dtype=torch.float64, device=device)
-        observed = observe(scan, take(parallax_cases, rows), pm[0], pm[1], take(a0_cases, rows), take(incl_cases, rows), take(node_cases, rows), orb.period_days, orb.ecc, orb.t_peri_days, orb.omega,
-                           take(noise_host, rows)[:, None], draw["z_err"], draw["extra"], draw["z_extra"], reference_jd=reference_jd, device=device)
+        orbit_cases = (take(parallax_cases, rows), pm[0], pm[1], take(a0_cases, rows), take(incl_cases, rows), take(node_cases, rows), orb.period_days, orb.ecc, orb.t_peri_days, orb.omega)
+
+        def observe_at(error, extra, z_extra):
+            return observe(scan, *orbit_cases, error, draw["z_err"], extra, z_extra, reference_jd=reference_jd, device=device)
+
+        observed = observe_at(take(noise_host, rows)[:, None], draw["extra"], draw["z_extra"])
         keep = draw["keep"]
         if drawn_here:
             extras.append(draw["extra"][:count].cpu())
         error = take(error_host, rows)[:, None] / take(factor_cases, rows)[:, None]  # the errors that the fit weights with
         u0_cases = None if nu_cases is None else _ruwe_module.u0(take(magnitude, rows), take(nu_cases, rows), device=device)
         for name, inside in masks.items():
+            if name == "DR4":
+                _dr4_slice(results[name], scan, inside, take(magnitude, rows), take(nu_cases, rows), observe_at, draw, keep, t, parameters, nu_cases is not None, start, stop, count, device)
+                continue
             fit = fit_five_parameter(t[inside], scan.psi[inside], scan.plx_factor[inside], observed[:, inside], error, keep=keep[:, inside], errors=parameters, u0=u0_cases, device=device, binned=binned)
             for key, value in ((("ruwe", fit["ruwe"]),) if nu_eff is not None else ()) + (("uwe", fit["uwe"]), ("excess_noise", fit["excess_noise"]), ("parallax_mas", fit["parameters"][:, 4]), ("n_epochs", fit["n_epochs"]), ("ok", fit["ok"])):
                 results[name][key][start:stop] = value[:count]
@@ -339,7 +393,9 @@ def simulate_fit(scan, orb, a1_au, parallax_mas, G, flux_ratio=0.0, n_orient=1, 
         in_flight.clear()
     if orbit_form:  # sqrt(f^2 + B^2 (w^2 - 1)) of the simulated unit weight error w of each case; the RUWE follows from the same ratio
         single, orbit = torch.as_tensor(calibrated_uwe_factor(magnitude), device=device), torch.as_tensor(calibrated_orbit_factor(magnitude), device=device)
-        for values in results.values():
+        for name, values in results.items():
+            if name == "DR4":
+                continue  # its unit weight error is on DR4's scale already
             raw = values["uwe"]
             calibrated = torch.sqrt(torch.clamp(single**2 + orbit**2 * (raw**2 - 1.0), min=0.0))
             if "ruwe" in values:
@@ -347,7 +403,9 @@ def simulate_fit(scan, orb, a1_au, parallax_mas, G, flux_ratio=0.0, n_orient=1, 
             values["uwe"] = calibrated
     else:
         uwe_by_case = torch.as_tensor(uwe_cases, device=device)
-        for values in results.values():
+        for name, values in results.items():
+            if name == "DR4":
+                continue
             for key in ("uwe", "ruwe"):
                 if key in values:
                     values[key] = values[key] * uwe_by_case

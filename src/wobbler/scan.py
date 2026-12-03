@@ -98,6 +98,8 @@ class Scan:
 
         if window not in WINDOWS:
             raise ValueError(f"window must be one of {sorted(WINDOWS)}, not {window!r}")
+        if window == "DR4":
+            raise ValueError("gaiamock's scanning law here is DR3's and ends before DR4's data: read a DR4 scan from a GOST export (Scan.from_gost(path, window=\"DR4\"))")
         try:
             from gaiamock.gaiamock import fetch_table_element, get_gost_one_position
         except ImportError as error:
