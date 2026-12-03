@@ -8,7 +8,7 @@ usage: python validation/dr4/orbits.py fetch OUTDIR REGIONDIR                   
 The sample: the Orbital and AstroSpectroSB1 solutions of nss_two_body_orbit of significance 10 or more in the eight regions of fetch_regions.py, of G 9 to 16 with a nu_eff, and Gaia BH1, BH2 and BH3.
 The single-star solution that is predicted is AGIS's of all_source_astrometry, which DR4 keeps also where gaia_source holds the orbit's astrometry.
 A prediction: the transits of GOST, less those inside the ASTRO intervals of GaiaGap and a random OBSERVED_LOSS of the rest; CCDS_PER_TRANSIT measurements a transit; the photocentre's orbit of the published elements; Gaussian noise of the median CCD error of quiet stars of that G (NOISE, the files of noise.py) times DR4's u0(G, nu_eff), fitted with
-position, proper motion and parallax by least squares weighted with the error without u0. The unit weight error sqrt(chi2 / (n - 6)) goes through wobbler.ruwe.ruwe_dr4, and the excess noise follows equations 4.21 and 4.23 of the documentation's section 4.1.7. The value is the median of DRAWS draws.
+position, proper motion and parallax by least squares weighted with the error without u0. The unit weight error sqrt(chi2 / (n - 6)) goes through wobbler.ruwe.ruwe_dr4. The excess noise is equation 4.21 of the documentation's section 4.1.7 solved with AGIS's downweights (downweighted_excess; equation 4.21 with every measurement kept at weight 1 is higher than gaia_source's, 5 percent in the median on the sample), then rescaled by equation 4.23. The value is the median of DRAWS draws.
 score: x = ln(ruwe of the archive / predicted), its median and half width (P84 - P16) / 2 by G, by period over the 5.5 years of the window, by eccentricity and by the predicted ruwe (the size of the wobble); the same of ln of the excess noise where both are over 0. The stars are split by the halves of ruwe_scale.py: the median of x per bin of G of the fitting half is reported as a factor and x on the held half is given without and with it.
 Needs pyarrow, healpy and astropy beside numpy and torch."""
 import argparse
@@ -28,6 +28,7 @@ KINDS, MINIMUM_SIGNIFICANCE, G_RANGE = ("Orbital", "AstroSpectroSB1"), 10.0, (9.
 # Gaia DR3's source ids and positions (degrees) of the three black holes, used to find their DR4 rows; a row farther than 5 arcsec from the position is refused
 BLACK_HOLES = {"BH1": (4373465352415301632, 262.171208, -0.581092), "BH2": (5870569352746779008, 207.569718, -59.239010), "BH3": (4318465066420528000, 294.82785, 14.93092)}
 CCDS_PER_TRANSIT, OBSERVED_LOSS, DRAWS, SEED = 9, 0.055, 20, 1856
+PARAMETERS, ITERATIONS, OUTLIER_WEIGHT = 6, 6, 0.2  # the parameters of DR4's solution, the iterations of the downweights and the weight under which a measurement counts as an outlier
 REFERENCE_JD, WINDOW_DAYS = 2457936.875, 2006.0
 SIZE_EDGES = [(0, 1.5), (1.5, 3), (3, 8), (8, 999)]  # bins of the predicted ruwe, the size of the wobble as DR4 would read it
 
@@ -112,19 +113,55 @@ def ccd_errors(noise_prefix):
     return tuple(np.array(v) for v in zip(*kept))
 
 
-def excess_noise(residual, error, degrees, u0):
-    """Equations 4.21 and 4.23: the additive noise that brings the sum of squares to the degrees of freedom, rescaled by u0."""
-    chi2 = np.sum((residual / error) ** 2)
-    uwe2 = chi2 / degrees
-    if uwe2 <= max(1.0, u0**2):
+def downweights(z):
+    """AGIS's weight of a measurement at z normalized residuals: equation 66 of Lindegren et al. (2012, https://arxiv.org/abs/1112.4139)."""
+    z = np.abs(z)
+    t = z - 2
+    return np.where(z <= 2, 1.0, np.where(z < 3, 1 - 1.773735 * t**2 + 1.141615 * t**3, np.exp(-z / 3)))
+
+
+def weighted_residuals(x, y, variance, weight):
+    """The residuals y - x b of the least squares with weights weight / variance, by the normal equations."""
+    w = weight / variance
+    weighted = x * w[:, None]
+    return y - x @ np.linalg.solve(weighted.T @ x, weighted.T @ y)
+
+
+def downweighted_excess(x, y, error):
+    """AGIS's source excess noise (mas) of measurements y of errors `error` fitted with the design x: the inner iteration of Lindegren et al. (2012), section 5.1.2, which section 4.4.3 of DR4's documentation names for the secondary solution.
+    For fixed downweights the excess is the smallest that brings the weighted sum of squares to nu = n - n_out - PARAMETERS, n_out the measurements of weight under OUTLIER_WEIGHT; the weights then follow from the residuals normalized by sqrt(error^2 + excess^2), ITERATIONS times, from initial
+    weights of half the intersextile range of the normalized residuals of the unweighted fit."""
+    standard = weighted_residuals(x, y, error**2, np.ones_like(y)) / error
+    low, high = np.percentile(standard, [100 / 6, 500 / 6])
+    weight = downweights(standard / ((high - low) / 2))
+    epsilon = 0.0
+    for _ in range(ITERATIONS):
+        degrees = y.size - np.count_nonzero(weight < OUTLIER_WEIGHT) - PARAMETERS
+
+        def squares(extra, weight=weight):
+            variance = error**2 + extra * extra
+            residual = weighted_residuals(x, y, variance, np.maximum(weight, 1e-12))
+            return float(np.sum(weight * residual**2 / variance))
+
+        epsilon = 0.0
+        if squares(0.0) > degrees:
+            below, above = 0.0, float(np.median(error))
+            while squares(above) > degrees:
+                above *= 2.0
+            while above - below > 1e-4 * above:
+                middle = 0.5 * (below + above)
+                below, above = (middle, above) if squares(middle) > degrees else (below, middle)
+            epsilon = 0.5 * (below + above)
+        variance = error**2 + epsilon * epsilon
+        weight = downweights(weighted_residuals(x, y, variance, np.maximum(weight, 1e-12)) / np.sqrt(variance))
+    return epsilon
+
+
+def rescaled(epsilon, uwe, u0):
+    """Equation 4.23 of DR4's documentation, section 4.1.7.2: the excess noise that gaia_source gives."""
+    if uwe <= 1.0 or uwe <= u0:
         return 0.0
-    low, high = 0.0, 1.0
-    while np.sum(residual**2 / (error**2 + high**2)) > degrees:
-        high *= 2.0
-    for _ in range(50):
-        middle = 0.5 * (low + high)
-        low, high = (middle, high) if np.sum(residual**2 / (error**2 + middle**2)) > degrees else (low, middle)
-    return 0.5 * (low + high) * np.sqrt((uwe2 - u0**2) / (uwe2 - 1.0))
+    return float(epsilon * np.sqrt((uwe**2 - u0**2) / (uwe**2 - 1.0)))
 
 
 def signal(row, jd, psi):
@@ -167,9 +204,9 @@ def predict(out, gost, noise_prefix, gaps):
             observed = signal(row, jd, psi) + generator.standard_normal(jd.size) * sigma * (u0 if np.isfinite(u0) else 1.0)
             x = np.column_stack([np.sin(psi), t * np.sin(psi), np.cos(psi), t * np.cos(psi), plx])
             residual = noise_module.solve(x, observed, np.full(jd.size, sigma))
-            nu = jd.size - 6
+            nu = jd.size - PARAMETERS
             uwes.append(np.sqrt(np.sum((residual / sigma) ** 2) / nu))
-            excess.append(excess_noise(residual, sigma, nu, u0) if np.isfinite(u0) else np.nan)
+            excess.append(rescaled(downweighted_excess(x, observed, np.full(jd.size, sigma)), uwes[-1], u0) if np.isfinite(u0) else np.nan)
             degrees.append(nu)
             transits.append(len(kept))
         ruwe = ruwe_dr4(np.array(uwes), np.array(degrees, dtype=float), g, nu_eff, device="cpu").numpy()
