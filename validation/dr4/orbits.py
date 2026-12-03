@@ -9,7 +9,7 @@ The sample: the Orbital and AstroSpectroSB1 solutions of nss_two_body_orbit of s
 The single-star solution that is predicted is AGIS's of all_source_astrometry, which DR4 keeps also where gaia_source holds the orbit's astrometry.
 A prediction: the transits of GOST, less those inside the ASTRO intervals of GaiaGap and a random OBSERVED_LOSS of the rest; CCDS_PER_TRANSIT measurements a transit; the photocentre's orbit of the published elements; Gaussian noise of the median CCD error of quiet stars of that G (NOISE, the files of noise.py) times DR4's u0(G, nu_eff), fitted with
 position, proper motion and parallax by least squares weighted with the error without u0. The unit weight error sqrt(chi2 / (n - 6)) goes through wobbler.ruwe.ruwe_dr4, and the excess noise follows equations 4.21 and 4.23 of the documentation's section 4.1.7. The value is the median of DRAWS draws.
-score: x = ln(ruwe of the archive / predicted), its median and half width (P84 - P16) / 2 by G, by period over the 5.5 years of the window and by eccentricity; the same of ln of the excess noise where both are over 0. The stars are split by the halves of ruwe_scale.py: the median of x per bin of G of the fitting half is reported as a factor and x on the held half is given without and with it.
+score: x = ln(ruwe of the archive / predicted), its median and half width (P84 - P16) / 2 by G, by period over the 5.5 years of the window, by eccentricity and by the predicted ruwe (the size of the wobble); the same of ln of the excess noise where both are over 0. The stars are split by the halves of ruwe_scale.py: the median of x per bin of G of the fitting half is reported as a factor and x on the held half is given without and with it.
 Needs pyarrow, healpy and astropy beside numpy and torch."""
 import argparse
 import json
@@ -29,6 +29,7 @@ KINDS, MINIMUM_SIGNIFICANCE, G_RANGE = ("Orbital", "AstroSpectroSB1"), 10.0, (9.
 BLACK_HOLES = {"BH1": (4373465352415301632, 262.171208, -0.581092), "BH2": (5870569352746779008, 207.569718, -59.239010), "BH3": (4318465066420528000, 294.82785, 14.93092)}
 CCDS_PER_TRANSIT, OBSERVED_LOSS, DRAWS, SEED = 9, 0.055, 20, 1856
 REFERENCE_JD, WINDOW_DAYS = 2457936.875, 2006.0
+SIZE_EDGES = [(0, 1.5), (1.5, 3), (3, 8), (8, 999)]  # bins of the predicted ruwe, the size of the wobble as DR4 would read it
 
 
 def region_code(source):
@@ -183,6 +184,19 @@ def spread(x):
     return {"n": int(x.size), "median": float(middle), "half_width": float((high - low) / 2)}
 
 
+def binned(edges, values, held, x, factor, y, ruwe_archive):
+    """The score's rows of the held stars with low <= values < high for each (low, high) of edges; a bin of under 20 stars is left out."""
+    table = []
+    for low, high in edges:
+        inside = held & (values >= low) & (values < high)
+        if inside.sum() < 20:
+            continue
+        both = inside & np.isfinite(y)
+        table.append({"bin": [low, high], "ln_ruwe": spread(x[inside]), "ln_ruwe_with_factor": spread((x - factor)[inside]), "ln_excess_noise": spread(y[both]) if both.sum() >= 20 else None,
+                      "median_ruwe_archive": float(np.median(ruwe_archive[inside]))})
+    return table
+
+
 def score(out, regions, json_path=None):
     import pyarrow.parquet as pq
 
@@ -198,8 +212,8 @@ def score(out, regions, json_path=None):
         x = np.log(column["ruwe"] / pred["ruwe"])
         y = np.log(column["astrometric_excess_noise"] / pred["excess_noise"])
     g, held = column["phot_g_mean_mag"], sample & ~fitting & np.isfinite(x)
-    bins = {"all": [(0, 99)], "g": [(9, 11), (11, 12), (12, 13), (13, 14), (14, 15), (15, 16)], "period_over_window": [(0, 0.1), (0.1, 0.3), (0.3, 0.7), (0.7, 1.0), (1.0, 99)], "eccentricity": [(0, 0.1), (0.1, 0.3), (0.3, 0.6), (0.6, 1.01)]}
-    values = {"all": g, "g": g, "period_over_window": column["period"] / WINDOW_DAYS, "eccentricity": column["eccentricity"]}
+    bins = {"all": [(0, 99)], "g": [(9, 11), (11, 12), (12, 13), (13, 14), (14, 15), (15, 16)], "period_over_window": [(0, 0.1), (0.1, 0.3), (0.3, 0.7), (0.7, 1.0), (1.0, 99)], "eccentricity": [(0, 0.1), (0.1, 0.3), (0.3, 0.6), (0.6, 1.01)], "predicted_ruwe": SIZE_EDGES}
+    values = {"all": g, "g": g, "period_over_window": column["period"] / WINDOW_DAYS, "eccentricity": column["eccentricity"], "predicted_ruwe": pred["ruwe"]}
     factor = np.zeros(len(rows))
     factors = []
     for low, high in bins["g"]:
@@ -210,15 +224,7 @@ def score(out, regions, json_path=None):
         factors.append({"g": [low, high], "fitting_sources": int(training.sum()), "ln_factor": value})
     result = {"sample": int(sample.sum()), "held": int(held.sum()), "factor_from_the_fitting_half": factors}
     for key, edges in bins.items():
-        table = []
-        for low, high in edges:
-            inside = held & (values[key] >= low) & (values[key] < high)
-            if inside.sum() < 20:
-                continue
-            both = inside & np.isfinite(y)
-            table.append({"bin": [low, high], "ln_ruwe": spread(x[inside]), "ln_ruwe_with_factor": spread((x - factor)[inside]), "ln_excess_noise": spread(y[both]) if both.sum() >= 20 else None,
-                          "median_ruwe_archive": float(np.median(column["ruwe"][inside]))})
-        result[key] = table
+        result[key] = binned(edges, values[key], held, x, factor, y, column["ruwe"])
     result["black_holes"] = [{"name": r["name"], "ruwe_predicted": float(pred["ruwe"][i]), "ruwe_archive": r["ruwe"], "excess_noise_predicted": float(pred["excess_noise"][i]), "excess_noise_archive": r["astrometric_excess_noise"], "g": r["phot_g_mean_mag"], "period": r["period"]}
                              for i, r in enumerate(rows) if r["name"]]
     text = json.dumps(result, indent=1)

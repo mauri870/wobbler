@@ -80,3 +80,17 @@ def test_the_excess_noise_is_rescaled_by_u0_and_is_zero_below_it():
     residual, error = np.full(500, 0.2), 0.1  # a unit weight error of 2
     assert orbits.excess_noise(residual, error, 500, 1.0) == pytest.approx(0.1 * np.sqrt(3), rel=1e-6)
     assert orbits.excess_noise(residual, error, 500, 2.0) == 0.0
+
+
+@pytest.mark.torch_cpu
+def test_a_bin_of_the_score_holds_the_held_stars_of_its_edges_and_a_thin_one_is_left_out():
+    pytest.importorskip("torch")
+    import orbits
+
+    size = np.concatenate([np.full(30, 1.2), np.full(25, 4.0), np.full(19, 20.0)])
+    held = np.ones(size.size, bool)
+    held[:5] = False
+    x = np.where(size < 2, 0.1, -0.2)
+    table = orbits.binned(orbits.SIZE_EDGES, size, held, x, np.full(size.size, 0.1), np.full(size.size, np.nan), np.full(size.size, 3.0))
+    assert [(row["bin"], row["ln_ruwe"]["n"]) for row in table] == [([0, 1.5], 25), ([3, 8], 25)]
+    assert table[0]["ln_ruwe_with_factor"]["median"] == pytest.approx(0.0) and table[0]["ln_excess_noise"] is None
