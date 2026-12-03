@@ -3,6 +3,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "validation" / "dr4"))
 import check_scans  # noqa: E402
@@ -48,3 +49,48 @@ def test_the_documented_ruwe_is_recovered_from_sources_made_with_it():
     assert abs(z0 / 2.2 - 1) < 0.02
     assert abs(np.median(ruwe_scale.implied_u0(uwe, ruwe, nu, 2.2)) - 1.1) < 0.01
     assert ruwe_scale.ruwe_from_uwe(np.array([50.0]), np.array([500.0]), 1.0, 2.2)[0] < 50.0 / 2.2
+
+
+def test_the_offset_width_of_transits_is_recovered_and_is_zero_without_one():
+    import noise
+
+    generator = np.random.default_rng(9)
+    variance = np.full(4000, 0.0016)
+    mean = generator.normal(0.0, np.sqrt(variance + 0.03**2))
+    assert abs(noise.offset_width(mean, variance, 4000) - 0.03) < 0.002
+    assert noise.offset_width(generator.normal(0.0, 0.01, 4000), np.full(4000, 0.0016), 4000) == 0.0
+
+
+@pytest.mark.torch_cpu
+def test_a_face_on_circular_orbit_moves_north_then_east_along_the_scan():
+    pytest.importorskip("torch")
+    import orbits
+
+    row = {"period": 100.0, "t_periastron": 0.0, "eccentricity": 0.0, "semi_major_axis": 2.0, "pos_ascending_node": 0.0, "arg_periastron": 0.0, "inclination": 0.0}
+    jd = orbits.REFERENCE_JD + np.array([0.0, 25.0])
+    assert orbits.signal(row, jd, np.zeros(2)) == pytest.approx([2.0, 0.0], abs=1e-12)  # along north
+    assert orbits.signal(row, jd, np.full(2, np.pi / 2)) == pytest.approx([0.0, 2.0], abs=1e-12)  # along east
+
+
+@pytest.mark.torch_cpu
+def test_the_excess_noise_is_rescaled_by_u0_and_is_zero_below_it():
+    pytest.importorskip("torch")
+    import orbits
+
+    residual, error = np.full(500, 0.2), 0.1  # a unit weight error of 2
+    assert orbits.excess_noise(residual, error, 500, 1.0) == pytest.approx(0.1 * np.sqrt(3), rel=1e-6)
+    assert orbits.excess_noise(residual, error, 500, 2.0) == 0.0
+
+
+@pytest.mark.torch_cpu
+def test_a_bin_of_the_score_holds_the_held_stars_of_its_edges_and_a_thin_one_is_left_out():
+    pytest.importorskip("torch")
+    import orbits
+
+    size = np.concatenate([np.full(30, 1.2), np.full(25, 4.0), np.full(19, 20.0)])
+    held = np.ones(size.size, bool)
+    held[:5] = False
+    x = np.where(size < 2, 0.1, -0.2)
+    table = orbits.binned(orbits.SIZE_EDGES, size, held, x, np.full(size.size, 0.1), np.full(size.size, np.nan), np.full(size.size, 3.0))
+    assert [(row["bin"], row["ln_ruwe"]["n"]) for row in table] == [([0, 1.5], 25), ([3, 8], 25)]
+    assert table[0]["ln_ruwe_with_factor"]["median"] == pytest.approx(0.0) and table[0]["ln_excess_noise"] is None
