@@ -246,7 +246,7 @@ class SimFit:
 
 def _dr4_slice(out, scan, inside, magnitude, nu_eff, observe_at, draw, keep, t, parameters, ruwe_wanted, start, stop, count, device):
     """Write the DR4 window of a slice into `out`. The abscissae are made with the same standard normals as the other windows and DR4's own noise, its CCD error over sqrt(DR4_CCDS_PER_TRANSIT) a transit times u0(G, nu_eff); the fit is weighted with the CCD error without u0, as DR4's
-    formal errors are. The unit weight error is that of the unbinned fit, whose chi-square within transits is taken at its expected value, and the ruwe is DR4's of it. The excess noise is DR4's own downweighted solution and is not simulated (NaN)."""
+    formal errors are. The unit weight error is that of the unbinned fit, whose chi-square within transits is taken at its expected value, and the ruwe is DR4's of it. The excess noise is DR4's own downweighted solution and is not simulated (NaN). A case whose colour DR4's u0 does not cover is not ok."""
     u0_cases = _ruwe_module._dr4(magnitude, nu_eff, device)[1]
     formal = (dr4_ccd_error(magnitude, device=device) / DR4_CCDS_PER_TRANSIT**0.5)[:, None]
     zero = torch.zeros((), dtype=torch.float64, device=device)
@@ -255,7 +255,8 @@ def _dr4_slice(out, scan, inside, magnitude, nu_eff, observe_at, draw, keep, t, 
     n = fit["n_epochs"]
     freedom = n * DR4_CCDS_PER_TRANSIT - DR4_PARAMETERS
     uwe = torch.sqrt((n * (DR4_CCDS_PER_TRANSIT - 1) * u0_cases**2 + fit["chi2"]) / freedom)
-    values = {"uwe": uwe, "excess_noise": torch.full_like(uwe, float("nan")), "parallax_mas": fit["parameters"][:, 4], "n_epochs": n, "ok": fit["ok"]}
+    ok = fit["ok"] & torch.isfinite(u0_cases)  # DR4's u0 has no value for some colours, and the abscissae made with it are NaN
+    values = {"uwe": uwe, "excess_noise": torch.full_like(uwe, float("nan")), "parallax_mas": fit["parameters"][:, 4], "n_epochs": n, "ok": ok}
     if ruwe_wanted:
         values["ruwe"] = _ruwe_module.ruwe_dr4(uwe, freedom, magnitude, nu_eff, device=device)
     if parameters:

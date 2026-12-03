@@ -91,3 +91,13 @@ def test_a_gost_export_is_cut_to_dr4s_window(tmp_path):
 def test_the_scanning_law_of_gaiamock_does_not_give_dr4():
     with pytest.raises(ValueError, match="DR4"):
         scan.Scan.from_position(10.0, 10.0, window="DR4")
+
+
+def test_a_colour_that_dr4s_unit_weight_scale_does_not_cover_is_not_ok_in_dr4_alone():
+    """Gaia DR3 4317613116704348928, G 11.11 and nu_eff 1.709, gave NaN in the DR4 window with ok True."""
+    s = make_scan(2456864.0, 2458869.0)
+    found = run(s, cases=5, G=11.11, nu_eff=1.709, windows={name: gaiafit.WINDOWS[name] for name in ("DR3", "DR4")}, parameters=True)
+    assert not found["DR4"]["ok"].any(), found["DR4"]
+    assert found["DR3"]["ok"].all() and np.isfinite(found["DR3"]["pmra_mas_yr"]).all()
+    covered = run(s, cases=5, G=11.11, nu_eff=1.5, windows={"DR4": gaiafit.WINDOWS["DR4"]}, parameters=True)["DR4"]
+    assert covered["ok"].all() and np.isfinite(covered["pmra_mas_yr"]).all()
