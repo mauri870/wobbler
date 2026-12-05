@@ -34,8 +34,9 @@ def _compiling_would_open_the_gpu(args):
     return not torch.cuda.is_initialized() and all(value.device.type == "cpu" for value in args if isinstance(value, torch.Tensor))
 
 
-def hot(function):
-    """The decorator of a hot function: calls it compiled when compilation is on and available, eagerly otherwise (and always with the same arguments and results)."""
+def hot(function, eager=None):
+    """The decorator of a hot function: calls it compiled when compilation is on and available, eagerly otherwise (and always with the same arguments and results). `eager` is what runs when it is not compiled, if not the function itself: a form of it that is faster without the compiler."""
+    eager = function if eager is None else eager
 
     def run(*args):
         if _ENABLED and _COMPILED.get(function) is not False and not _compiling_would_open_the_gpu(args):
@@ -49,7 +50,7 @@ def hot(function):
             except Exception as error:  # no compiler, or a backend that cannot build the kernel
                 warnings.warn(f"torch.compile of {function.__name__} failed ({type(error).__name__}: {str(error)[:200]}); running it eagerly", stacklevel=2)
                 _COMPILED[function] = False
-        return function(*args)
+        return eager(*args)
 
     run.__name__ = function.__name__
     run.eager = function
