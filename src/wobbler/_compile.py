@@ -1,4 +1,4 @@
-"""torch.compile of the hot functions on every device, the CPU included. A function is compiled on its first call (dynamic shapes, so that the sizes of a run do not recompile it); where torch cannot compile it, one warning is given and the eager function runs. The number of compiled variants torch keeps is raised the way transitgpu raises it. The environment variable WOBBLER_COMPILE=0, or set_compile(False), runs every function eagerly. TORCHINDUCTOR_CACHE_DIR names the directory of the compiled kernels (set it on disk, not in a RAM-backed /tmp)."""
+"""torch.compile of the hot functions on every device, the CPU included. A function is compiled on its first call (dynamic shapes, so that the sizes of a run do not recompile it); where torch cannot compile it, one warning is given and the eager function runs. The exception: with a GPU build of torch, a call on CPU tensors runs eagerly until the process has used the GPU, because torch.compile asks for the GPU on its way and so opens its device. The number of compiled variants torch keeps is raised the way transitgpu raises it. The environment variable WOBBLER_COMPILE=0, or set_compile(False), runs every function eagerly. TORCHINDUCTOR_CACHE_DIR names the directory of the compiled kernels (set it on disk, not in a RAM-backed /tmp)."""
 import os
 import warnings
 
@@ -27,11 +27,18 @@ def _raise_recompile_limit():
         setattr(config, name, RECOMPILE_LIMIT)
 
 
+def _compiling_would_open_the_gpu(args):
+    """True for a call on CPU tensors with a GPU build of torch in a process that has not used the GPU: torch.compile calls torch.cuda.is_available() while it compiles for the CPU, which opens the GPU device (/dev/kfd on ROCm)."""
+    if torch.version.cuda is None and getattr(torch.version, "hip", None) is None:
+        return False
+    return not torch.cuda.is_initialized() and all(value.device.type == "cpu" for value in args if isinstance(value, torch.Tensor))
+
+
 def hot(function):
     """The decorator of a hot function: calls it compiled when compilation is on and available, eagerly otherwise (and always with the same arguments and results)."""
 
     def run(*args):
-        if _ENABLED and _COMPILED.get(function) is not False:
+        if _ENABLED and _COMPILED.get(function) is not False and not _compiling_would_open_the_gpu(args):
             try:
                 _raise_recompile_limit()
                 if function not in _COMPILED:
