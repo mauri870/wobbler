@@ -13,6 +13,7 @@ DAYS_PER_YEAR = 365.25
 TWO_PI = 2 * torch.pi
 DANBY_UPDATES = 3  # updates of Danby's iteration that bring the anomaly to rounding for every eccentricity up to DANBY_ECC_LIMIT (tested: the error against the converged solution is under 1e-13)
 DANBY_ECC_LIMIT = 0.8
+CPU_BLOCK = 131_072  # the elements of one block of the Danby iteration on the CPU outside torch.compile (the fastest of the sizes 4,096 to 131,072 on 16 threads, and as fast as any on one)
 
 
 @dataclass(frozen=True)
@@ -38,7 +39,46 @@ def _danby(anomaly, e, wrapped):
     return anomaly
 
 
-_danby_fused = hot(_danby)
+def _blocks(tensors, size):
+    """Tensors of one shape cut alike into pieces of at most `size` elements, along their leading axes, so that every piece is a view."""
+    first = tensors[0]
+    if first.numel() <= size:
+        yield tensors
+        return
+    row = first.numel() // first.shape[0]
+    if row > size:
+        for index in range(first.shape[0]):
+            yield from _blocks([tensor[index] for tensor in tensors], size)
+    else:
+        for start in range(0, first.shape[0], size // row):
+            yield [tensor[start:start + size // row] for tensor in tensors]
+
+
+def _danby_in_blocks(anomaly, e, wrapped):
+    """_danby as it runs outside torch.compile: on CPU tensors that need no gradient, the same operations a block of CPU_BLOCK elements at a time, into buffers that are used again. Run op by op on a whole large batch, every operation writes a new array of the batch, whose memory the system hands out afresh."""
+    if anomaly.device.type != "cpu" or (torch.is_grad_enabled() and (anomaly.requires_grad or e.requires_grad or wrapped.requires_grad)):
+        return _danby(anomaly, e, wrapped)
+    result = anomaly.clone()
+    one = torch.ones((), dtype=result.dtype)
+    buffers = {}
+    for x, ecc, mean in _blocks([result, e.expand_as(result), wrapped.expand_as(result)], CPU_BLOCK):
+        if x.shape not in buffers:
+            buffers[x.shape] = [torch.empty_like(x) for _ in range(6)]
+        scratch, f1, f2, f3, minus_f, denominator = buffers[x.shape]
+        for _ in range(DANBY_UPDATES):
+            torch.mul(ecc, torch.sin(x, out=scratch), out=f2)
+            torch.mul(ecc, torch.cos(x, out=scratch), out=f3)
+            torch.sub(f2, x, out=minus_f).add_(mean)
+            torch.sub(one, f3, out=f1)
+            torch.div(minus_f, f1, out=scratch)  # d1
+            torch.mul(scratch, f2, out=denominator).mul_(0.5).add_(f1)
+            torch.div(minus_f, denominator, out=scratch)  # d2
+            torch.mul(scratch, f2, out=denominator).mul_(0.5).add_(f1).addcmul_(scratch.mul_(scratch), f3, value=1 / 6)
+            x.addcdiv_(minus_f, denominator)  # d3
+    return result
+
+
+_danby_fused = hot(_danby, eager=_danby_in_blocks)
 
 
 def kepler(mean_anomaly, ecc, tolerance=1e-12, max_iterations=60, device=None):
