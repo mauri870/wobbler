@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A call on `device="cpu"` no longer opens the GPU device. `torch.compile` of a GPU build of torch asks for the GPU while it compiles for the CPU, so with such a build a CPU call runs eagerly until the process has used the GPU. The CPU build of torch compiles as before. On a ROCm build with one thread, a repeated `epoch_astrometry.grid_search` takes 2.8 s eagerly against 2.0 s compiled (400 epochs, periods of 10 to 10,000 days), and its first call 2.9 s against 19 s with an empty compile cache.
 - `simulate_fit` fits a DR4 window (`wobbler.WINDOWS["DR4"]`, given by name in `windows`) beside DR3's and DR2's, with the same standard normals on every window, DR4's per-CCD error by G (`wobbler.dr4_ccd_error`, `tables/dr4_ccd_error.json`) times u0(G, nu_eff), and DR4's `ruwe`. Its excess noise is not simulated (NaN). The default windows are still DR3 and DR2.
 - `Scan.from_gost(path, window="DR4")` cuts a GOST export to DR4's data; `Scan.from_position` refuses DR4, since gaiamock's scanning law there is DR3's.
 
